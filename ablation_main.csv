@@ -1,0 +1,7 @@
+Adım,R² (Test),Δ R²,Notlar
+1. Baseline (Raw + RF),0.7781,—,"Raw features, 100 trees, no tuning"
+2. Feature Selection + Correlation Filter,0.8057,+0.0276,"F.S-2 (top150), r > 0.97 was excluded"
+3. Target Conversion (Yeo-Johnson),0.8278,+0.0221,"PowerTransformer, skewness reduced"
+4. Scaler Optimizasyonu,0.8499,+0.0221,Best scaler: MinMaxScaler
+"5. Hyperparametre Tuning (Optuna, Extra Trees)",0.8689,+0.019,"TPE sampler, 15–20 trial"
+6. Stacking Ensemble (LGB+XGB+CB+ET+GB → Ridge),0.8796,+0.0107,5-fold CV meta-learning
