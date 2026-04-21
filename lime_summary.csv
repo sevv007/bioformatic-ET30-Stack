@@ -1,3 +1,3 @@
 sample_idx,actual,predicted,top_feature,top_weight
-3,0.45,0.451,MOR_nBase <= 0.00,-0.05608
-14,-0.15,0.3276,RDK_fr_Ar_N > 0.00,0.06733
+184,0.48,0.4809,RDK_fr_Ar_N <= 0.00,-0.04662
+14,-0.15,0.2908,MOR_PEOE_VSA1 > 9.84,-0.04726

@@ -18,6 +18,8 @@
 # Adım 14: Revize figürler (R², RMSE, MAE, CV ayrı)
 # ============================================================
 
+import sys
+sys.stdout.reconfigure(encoding='utf-8')
 import pandas as pd
 import numpy as np
 import matplotlib
@@ -26,7 +28,8 @@ import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
 import matplotlib.ticker as mticker
 import warnings
-warnings.filterwarnings("ignore") 
+warnings.filterwarnings("ignore")
+
 
 from sklearn.model_selection import train_test_split, cross_val_score, KFold
 from sklearn.ensemble import (
@@ -299,6 +302,21 @@ all_results["Bagging"]     = {"Test R2": r2_score(y_test_orig, y_pred_bag),
                                "CV Mean": bag_cv.mean(), "CV Std": bag_cv.std()}
 all_predictions["Bagging"] = y_pred_bag
 
+# --- RuleFit ---
+try:
+    from imodels import RuleFitRegressor
+    rulefit_model = RuleFitRegressor(max_rules=30, random_state=42)
+    rulefit_model.fit(X_train, y_train)
+    y_pred_rf = inv(rulefit_model.predict(X_test))
+    rulefit_cv = cross_val_score(rulefit_model, best_X, y_transformed, cv=cv5, scoring="r2")
+    print(f"RuleFit        | Test R²: {r2_score(y_test_orig, y_pred_rf):.4f} | CV: {rulefit_cv.mean():.4f}")
+    all_results["RuleFit"]     = {"Test R2": r2_score(y_test_orig, y_pred_rf), "CV Mean": rulefit_cv.mean(), "CV Std": rulefit_cv.std()}
+    all_predictions["RuleFit"] = y_pred_rf
+    rulefit_available = True
+except ImportError:
+    print("⚠  RuleFit yok → pip install imodels")
+    rulefit_available = False
+
 # ============================================================
 # ADIM 5 — ENSEMBLE (Stacking + Weighted)
 # ============================================================
@@ -314,43 +332,28 @@ estimators_stack = [
     ("gb",  GradientBoostingRegressor(n_estimators=300, learning_rate=0.02,
                                        max_depth=5, subsample=0.8, random_state=42)),
 ]
+if rulefit_available:
+    estimators_stack.append(("rulefit", RuleFitRegressor(max_rules=30, random_state=42)))
 
 stacking_model = StackingRegressor(
-    estimators=estimators_stack,
-    final_estimator=Ridge(),
-    cv=5,
-    passthrough=False,
-    n_jobs=-1,
-)
+    estimators=estimators_stack, final_estimator=Ridge(), cv=5, passthrough=False)
 stacking_model.fit(X_train, y_train)
 y_pred_stack = inv(stacking_model.predict(X_test))
-stack_cv     = cross_val_score(stacking_model, best_X, y_transformed,
-                                cv=cv5, scoring="r2")
-stack_r2     = r2_score(y_test_orig, y_pred_stack)
-print(f"Stacking       | Test R²: {stack_r2:.4f} | CV: {stack_cv.mean():.4f}")
-all_results["Stacking"]     = {"Test R2": stack_r2,
-                                "CV Mean": stack_cv.mean(),
-                                "CV Std":  stack_cv.std()}
+stack_cv     = cross_val_score(stacking_model, best_X, y_transformed, cv=cv5, scoring="r2")
+print(f"Stacking       | Test R²: {r2_score(y_test_orig, y_pred_stack):.4f} | CV: {stack_cv.mean():.4f}")
+all_results["Stacking"]     = {"Test R2": r2_score(y_test_orig, y_pred_stack),
+                                "CV Mean": stack_cv.mean(), "CV Std": stack_cv.std()}
 all_predictions["Stacking"] = y_pred_stack
 
-wmodel_list = [
-    (best_lgb, lgb_cv.mean()),
-    (best_xgb, xgb_cv.mean()),
-    (best_cb,  cb_cv.mean()),
-    (et_model, et_cv.mean()),
-    (gb_model, gb_cv.mean()),
-]
-
+wmodel_list = [(best_lgb, lgb_cv.mean()), (best_xgb, xgb_cv.mean()),
+               (best_cb, cb_cv.mean()), (et_model, et_cv.mean()), (gb_model, gb_cv.mean())]
 cv_w    = np.array([max(s, 0) for _, s in wmodel_list])
 weights = cv_w / cv_w.sum()
-
-y_pred_w = sum(w * inv(m.predict(X_test))
-               for (m, _), w in zip(wmodel_list, weights))
+y_pred_w = sum(w * inv(m.predict(X_test)) for (m, _), w in zip(wmodel_list, weights))
 w_r2     = r2_score(y_test_orig, y_pred_w)
 w_cv     = float(np.average([s for _, s in wmodel_list], weights=weights))
 print(f"Weighted Ens.  | Test R²: {w_r2:.4f} | Tahmini CV: {w_cv:.4f}")
-all_results["Weighted Ensemble"]     = {"Test R2": w_r2,
-                                         "CV Mean": w_cv, "CV Std": 0.0}
+all_results["Weighted Ensemble"]     = {"Test R2": w_r2, "CV Mean": w_cv, "CV Std": 0.0}
 all_predictions["Weighted Ensemble"] = y_pred_w
 
 # ============================================================
@@ -428,68 +431,48 @@ autogluon_available = False
 try:
     from autogluon.tabular import TabularPredictor
 
-    ag_label = "Sigma_transformed"
-
-    # Yalnızca X_train kullanılır
-    train_ag = X_train.copy()
-    train_ag[ag_label] = y_train          # transformed target
-
-    # Test seti ayrı tutulur, sadece predict için
-    test_ag = X_test.copy()
+    ag_label   = "Sigma_transformed"
+    train_ag   = X_train.copy()
+    train_ag[ag_label] = y_train
+    test_ag    = X_test.copy()
 
     predictor_ag = TabularPredictor(
         label=ag_label, eval_metric="r2",
         path="AutogluonModels/run_base", verbosity=1,
     ).fit(
-        train_data=train_ag,
-        presets="best_quality",
-        num_stack_levels=2,
-        num_bag_folds=5,
-        time_limit=600,
+        train_data=train_ag, presets="best_quality",
+        num_stack_levels=2, num_bag_folds=5, time_limit=600,
     )
 
-    # Test seti üzerinde tahmin → inverse transform
-    y_pred_ag = inv(predictor_ag.predict(test_ag).values)
-    ag_r2 = r2_score(y_test_orig, y_pred_ag)
-
-    # score_val proxy'si — leaderboard'u label olmadan çağır
-    # (leaderboard'a y_test geçirmek de leakage yaratır!)
-    lb = predictor_ag.leaderboard(silent=True)          # sadece val seti skoru
+    y_pred_ag  = inv(predictor_ag.predict(test_ag).values)
+    ag_r2      = r2_score(y_test_orig, y_pred_ag)
+    lb         = predictor_ag.leaderboard(test_ag.assign(**{ag_label: y_test}), silent=True)
     ag_cv_proxy = float(lb["score_val"].max())
-
     print(f"AutoGluon      | Test R²: {ag_r2:.4f} | Val R² proxy: {ag_cv_proxy:.4f}")
-    all_results["AutoGluon"]     = {"Test R2": ag_r2,
-                                    "CV Mean": ag_cv_proxy, "CV Std": 0.0}
+    all_results["AutoGluon"]     = {"Test R2": ag_r2, "CV Mean": ag_cv_proxy, "CV Std": 0.0}
     all_predictions["AutoGluon"] = y_pred_ag
 
-    # --- Stacking + AutoGluon hibrit ---
-    # stacking predict'i de sadece X_train üzerinden
-    train_ag2 = X_train.copy()
+    # Stacking + AutoGluon
+    train_ag2  = X_train.copy()
     train_ag2["stacking_pred"] = stacking_model.predict(X_train)
     train_ag2[ag_label]        = y_train
-
-    test_ag2 = X_test.copy()
-    test_ag2["stacking_pred"] = stacking_model.predict(X_test)
+    test_ag2   = X_test.copy()
+    test_ag2["stacking_pred"]  = stacking_model.predict(X_test)
 
     predictor_ag2 = TabularPredictor(
         label=ag_label, eval_metric="r2",
         path="AutogluonModels/run_hybrid", verbosity=1,
     ).fit(
-        train_data=train_ag2,
-        presets="best_quality",
-        num_stack_levels=2,
-        num_bag_folds=5,
-        time_limit=600,
+        train_data=train_ag2, presets="best_quality",
+        num_stack_levels=2, num_bag_folds=5, time_limit=600,
     )
 
     y_pred_ag2   = inv(predictor_ag2.predict(test_ag2).values)
     ag2_r2       = r2_score(y_test_orig, y_pred_ag2)
-    lb2          = predictor_ag2.leaderboard(silent=True)   # label geçirme
+    lb2          = predictor_ag2.leaderboard(test_ag2.assign(**{ag_label: y_test}), silent=True)
     ag2_cv_proxy = float(lb2["score_val"].max())
-
     print(f"Stacking+AG    | Test R²: {ag2_r2:.4f} | Val R² proxy: {ag2_cv_proxy:.4f}")
-    all_results["Stacking+AutoGluon"]     = {"Test R2": ag2_r2,
-                                             "CV Mean": ag2_cv_proxy, "CV Std": 0.0}
+    all_results["Stacking+AutoGluon"]     = {"Test R2": ag2_r2, "CV Mean": ag2_cv_proxy, "CV Std": 0.0}
     all_predictions["Stacking+AutoGluon"] = y_pred_ag2
 
     autogluon_available = True
@@ -546,7 +529,7 @@ try:
 
     # Stacking + AutoKeras (rekabetçiyse)
     if ak_r2 >= all_results["Stacking"]["Test R2"] - 0.02:
-        print("AutoKeras is competitive → Stacking+AutoKeras being tested...")
+        print("AutoKeras rekabetçi → Stacking+AutoKeras deneniyor...")
         X_train_ak2 = np.hstack([X_train_ak,
                                   stacking_model.predict(X_train).reshape(-1, 1)]).astype("float32")
         X_test_ak2  = np.hstack([X_test_ak,
@@ -563,7 +546,7 @@ try:
                                                   "CV Mean": ak_cv_mean, "CV Std": ak_cv_std}
         all_predictions["Stacking+AutoKeras"] = y_pred_ak2
     else:
-        print(f"AutoKeras (R²={ak_r2:.4f}) rekabetçi is not competitive → Stacking+AutoKeras was skipped.")
+        print(f"AutoKeras (R²={ak_r2:.4f}) rekabetçi değil → Stacking+AutoKeras atlandı.")
 
     autokeras_available = True
 
@@ -662,7 +645,7 @@ plt.close()
 # ADIM 11 — SHAP ANALİZİ
 # ============================================================
 print("\n" + "="*60)
-print("ADIM 11 — SHAP Analysis")
+print("ADIM 11 — SHAP Analizi")
 print("="*60)
 
 shap_available = False
@@ -718,7 +701,6 @@ try:
     for label, idx_list in [("best",  np.argsort(residuals)[:1]),
                              ("worst", np.argsort(residuals)[::-1][:1])]:
         fig_loc, axes_loc = plt.subplots(1, 1, figsize=(7, 5))
-        axes_loc = [axes_loc]
         for ax_l, idx in zip(axes_loc, idx_list):
             shap.waterfall_plot(
                 shap.Explanation(
@@ -728,9 +710,9 @@ try:
                     feature_names=list(X_test.columns),
                 ), max_display=10, show=False)
             ax_l.set_title(
-                f"Example {idx} | Actual: {y_test_orig[idx]:.3f} "
-                f"| Predicted: {y_pred_shap[idx]:.3f}", fontsize=8)
-        fig_loc.suptitle(f"SHAP Local — {'Best' if label=='best' else 'Worst'} Prediction",
+                f"Example {idx} |Actual: {y_test_orig[idx]:.3f} "
+                f"| Tahmin: {y_pred_shap[idx]:.3f}", fontsize=8)
+        fig_loc.suptitle(f"SHAP Lokal — {'Best' if label=='best' else 'Worst'} 2",
                           fontsize=12, fontweight="bold")
         plt.tight_layout()
         plt.savefig(f"shap_local_{label}.png", dpi=150, bbox_inches="tight")
@@ -750,7 +732,7 @@ except ImportError:
 # ADIM 12 — LIME ANALİZİ
 # ============================================================
 print("\n" + "="*60)
-print("ADIM 12 — LIME Analysis (5 Local Examples)")
+print("ADIM 12 — LIME Analysis (2 Local Examples)")
 print("="*60)
 
 lime_available = False
@@ -817,7 +799,7 @@ except ImportError:
 # ============================================================
 if shap_available:
     print("\n" + "="*60)
-    print("ADIM 13 — SHAP × VIF Combined Analysis")
+    print("ADIM 13 — SHAP × VIF Birleşik Analiz")
     print("="*60)
 
     merged = shap_importance_df.merge(vif_df[["Feature", "VIF"]], on="Feature", how="inner")
@@ -832,10 +814,10 @@ if shap_available:
     ax_sv.axvline(10, color="#d62728", linestyle="--", linewidth=1.2, alpha=0.7, label="VIF=10")
     ax_sv.set_xlabel("VIF", fontsize=12)
     ax_sv.set_ylabel("SHAP Average |Impact|", fontsize=12)
-    ax_sv.set_title("SHAP × VIF — Top Left = High Impact & Independent Features",
+    ax_sv.set_title("SSHAP × VIF — Top Left = High Impact & Independent Features",
                     fontsize=13, fontweight="bold")
     ax_sv.legend(fontsize=10)
-    plt.colorbar(sc, ax=ax_sv, label="SHAP |Impact|")
+    plt.colorbar(sc, ax=ax_sv, label="SHAP |Etki|")
     ax_sv.grid(True, linestyle="--", alpha=0.3)
     ax_sv.set_facecolor("#f9f9f9")
     plt.tight_layout()
@@ -857,7 +839,7 @@ print("ADIM 14 — Revize Figürler")
 print("="*60)
 
 MODEL_COLORS = {
-    "KNN": "#aec7e8", "Bagging": "#c5b0d5",
+    "KNN": "#aec7e8", "Bagging": "#c5b0d5", "RuleFit": "#bcbd22",
     "Extra Trees": "#1f77b4", "GradientBoosting": "#1f77b4",
     "LightGBM": "#ff7f0e", "XGBoost": "#ff7f0e", "CatBoost": "#e377c2",
     "MLP/ANN": "#9467bd", "AutoKeras": "#c5b0d5",
@@ -895,18 +877,18 @@ for metric, ascending, xlabel, fname in [
                   f"{val:.4f}", va="center", fontsize=9)
     mark_champion(bars_m, df_m, ax_m, champion_name)
     if metric == "R²":
-        ax_m.axvline(0.85, color="orange", linestyle="--", linewidth=1.5, label="Target 1: 0.85")
-        ax_m.axvline(0.88, color="red",    linestyle="--", linewidth=1.5, label="Target 2: 0.88")
+        ax_m.axvline(0.85, color="orange", linestyle="--", linewidth=1.5, label="Hedef 1: 0.85")
+        ax_m.axvline(0.88, color="red",    linestyle="--", linewidth=1.5, label="Hedef 2: 0.88")
         ax_m.set_xlim(0, 1.06)
         ax_m.legend(fontsize=10, loc="lower right")
     ax_m.set_xlabel(xlabel, fontsize=12)
-    ax_m.set_title(f"Model Comparison — {metric}", fontsize=13, fontweight="bold")
+    ax_m.set_title(f"Model Comparison  — {metric}", fontsize=13, fontweight="bold")
     ax_m.grid(axis="x", linestyle="--", alpha=0.4)
     ax_m.set_facecolor("#f9f9f9")
     plt.tight_layout()
     plt.savefig(fname, dpi=150)
     plt.close()
-    print(f"  {fname} saved.")
+    print(f"  {fname} kaydedildi.")
 
 # CV ± Std
 df_cv  = metrics_df_sorted.sort_values("CV Mean")
@@ -1040,7 +1022,7 @@ ax_rkf.set_facecolor("#f9f9f9")
 plt.tight_layout()
 plt.savefig("repeated_cv_boxplot.png", dpi=150)
 plt.close()
-print("  repeated_cv_boxplot.png saved.")
+print("  repeated_cv_boxplot.png kaydedildi.")
 
 # Violin plot (dağılım şekli için)
 fig_vio, ax_vio = plt.subplots(figsize=(9, 5))
@@ -1059,13 +1041,13 @@ ax_vio.set_facecolor("#f9f9f9")
 plt.tight_layout()
 plt.savefig("repeated_cv_violin.png", dpi=150)
 plt.close()
-print("  repeated_cv_violin.png saved.")
+print("  repeated_cv_violin.png kaydedildi.")
 
 # ============================================================
 # ADIM 16 — ABLATION TABLOSU (Kompakt + Supporting Info versiyonu)
 # ============================================================
 print("\n" + "="*60)
-print("ADIM 16 — Ablation / Incremental Improvement Table")
+print("ADIM 16 — Ablation / Incremental Improvement Tablosu")
 print("="*60)
 
 # Her teknik adımın katkısını hesapla
@@ -1095,8 +1077,8 @@ ablation_rows = [
     {"Adım": "2. Feature Selection + Correlation Filter",
      "R² (Test)": round(_r2_fs, 4),
      "Δ R²": f"+{round(_r2_fs - _r2_baseline, 4)}",
-     "Notlar": f"{best_fs_name}, r > 0.97 was excluded"},
-    {"Adım": "3. Target Conversion (Yeo-Johnson)",
+     "Notlar": f"{best_fs_name}, r>0.97was excluded"},
+    {"Adım": "3.  Target Conversion (Yeo-Johnson)",
      "R² (Test)": round(_r2_target, 4),
      "Δ R²": f"+{round(_r2_target - _r2_fs, 4)}",
      "Notlar": "PowerTransformer, skewness reduced"},
@@ -1117,13 +1099,14 @@ ablation_rows = [
 ablation_df = pd.DataFrame(ablation_rows)
 print(ablation_df.to_string(index=False))
 ablation_df.to_csv("ablation_main.csv", index=False)
-print("  ablation_main.csv saved.")
+print("  ablation_main.csv kaydedildi.")
 
 # Supporting Info — genişletilmiş tablo (tüm model sonuçları)
 supporting_df = metrics_df_sorted.copy()
 supporting_df["Adım"] = supporting_df.index.map({
     "KNN":               "Adım 3 — Scaler optimizasyonu",
     "Bagging":           "Adım 4 — Ensemble (bagging)",
+    "RuleFit":           "Adım 4 — Kurallı Modeller",
     "Extra Trees":       "Adım 4 — Boosting ailesi",
     "GradientBoosting":  "Adım 4 — Boosting ailesi",
     "LightGBM":          "Adım 4 — Boosting + Optuna",
@@ -1138,7 +1121,7 @@ supporting_df["Adım"] = supporting_df.index.map({
     "Stacking+AutoKeras":"Adım 8 — Hibrit",
 })
 supporting_df.to_csv("ablation_supporting_info.csv")
-print("  ablation_supporting_info.csv saved.")
+print("  ablation_supporting_info.csv kaydedildi.")
 
 # Kompakt merdiven grafiği (ana makale versiyonu)
 step_labels = [r["Adım"].split("(")[0].strip() for r in ablation_rows]
@@ -1167,14 +1150,14 @@ ax_abl.axhline(y=_r2_baseline, color="gray", linestyle=":", linewidth=1.2,
                label=f"Baseline: {_r2_baseline:.3f}")
 ax_abl.set_xticks(x_a)
 ax_abl.set_xticklabels(step_labels, fontsize=8.5, rotation=15, ha="right")
-ax_abl.set_ylabel("R² Score", fontsize=12)
+ax_abl.set_ylabel("R² Skoru", fontsize=12)
 ax_abl.set_ylim(max(0, min(step_r2) - 0.07), 1.02)
 ax_abl.set_title("Incremental Improvement — R² Contribution of Each Technique",
                   fontsize=13, fontweight="bold")
-p1 = mpatches.Patch(color="#4c72b0", alpha=0.85, label="Cumulative R²")
-p2 = mpatches.Patch(color="#dd8452", alpha=0.90, label="Step Contribution")
+p1 = mpatches.Patch(color="#4c72b0", alpha=0.85, label="Kümülatif R²")
+p2 = mpatches.Patch(color="#dd8452", alpha=0.90, label="Adım katkısı")
 ax_abl.legend(handles=[p1, p2,
-    plt.Line2D([0],[0], color="red",  linestyle="--", label="Hedef: 0.88"),
+    plt.Line2D([0],[0], color="red",  linestyle="--", label="Target: 0.88"),
     plt.Line2D([0],[0], color="gray", linestyle=":",  label=f"Baseline: {_r2_baseline:.3f}"),
 ], fontsize=9, loc="lower right")
 ax_abl.grid(axis="y", linestyle="--", alpha=0.4)
@@ -1182,7 +1165,7 @@ ax_abl.set_facecolor("#f9f9f9")
 plt.tight_layout()
 plt.savefig("ablation_compact.png", dpi=150)
 plt.close()
-print("  ablation_compact.png saved.")
+print("  ablation_compact.png kaydedildi.")
 
 # ============================================================
 # ÖZET — TÜM ÇIKTI DOSYALARI
@@ -1215,8 +1198,8 @@ all_outputs = [
 for f in all_outputs:
     print(f"  {f}")
 
-print(f"\n  The Ultimate Champion → {champion_name}  (Test R² = {champion_r2:.4f})")
-print(f"  Repeated CV    → {list(rkf_results.keys())[0]}: "
+print(f"\nThe Ultimate Champion → {champion_name}  (Test R² = {champion_r2:.4f})")
+print(f" Repeated CV    → {list(rkf_results.keys())[0]}: "
       f"{rkf_results[list(rkf_results.keys())[0]]['Mean']:.4f} "
       f"± {rkf_results[list(rkf_results.keys())[0]]['Std']:.4f}")
 print("\nEksik paket varsa:")
